@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Tideplay</title>
+<style>
+:root{--bg:#eef3fb;--card:#fff;--ink:#14213d;--mute:#5b6784;--hot:#d6336c;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#141a33;--card:#202848;--ink:#eef1ff;--mute:#a3acd0;--hot:#ff7aa8;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;padding:20px 16px 440px;max-width:680px;margin:auto}
+h1{font-size:2.4rem;margin:0 0 12px;letter-spacing:-.03em}
+form{display:flex;gap:8px;flex-wrap:wrap}
+input[type=search]{flex:1;min-width:160px}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--mute);border-radius:8px;padding:9px 12px}
+button{cursor:pointer}
+nav{margin:14px 0;display:flex;gap:8px}
+[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.row{display:flex;gap:10px;align-items:center;padding:8px 0}
+.row img{width:52px;height:52px;border-radius:6px}
+.row .t{flex:1;min-width:0;text-align:left;border:0;background:none;padding:0}
+small{display:block;color:var(--mute)}
+.on b,.heart{color:var(--hot)}
+footer{position:fixed;bottom:0;left:0;right:0;background:var(--card);padding:12px 16px calc(12px + env(safe-area-inset-bottom));text-align:center;border-top:3px solid var(--hot)}
+footer input{width:100%;max-width:640px;padding:0}
+footer a{color:var(--hot);margin:0 8px}
+</style>
+</head>
+<body>
+<h1>Tideplay</h1>
+<form id="f">
+<input type="search" id="q" placeholder="Song or artist" aria-label="Song or artist" required>
+<select id="c" aria-label="Store"><option value="ID">Indonesia</option><option value="US">United States</option><option value="GB">United Kingdom</option><option value="JP">Japan</option><option value="KR">Korea</option></select>
+<button>Search</button>
+</form>
+<details><summary>Full songs: add your YouTube API key</summary><p><input id="key" placeholder="Paste key" aria-label="YouTube API key" autocomplete="off"> <button id="save">Save key</button></p></details>
+<nav><button id="res" aria-pressed="true">Results</button><button id="lik" aria-pressed="false">Liked songs</button><button id="mine" aria-pressed="false">Offline</button></nav>
+<p id="add" hidden><label>Add song files from this device <input type="file" id="files" accept="audio/*" multiple></label></p>
+<p id="msg">Search for a song to start.</p>
+<div id="list"></div>
+<footer>
+<div id="yt" hidden><div id="player"></div></div>
+<div id="now">Nothing playing</div>
+<input type="range" id="seek" value="0" max="30" step="0.1" aria-label="Position">
+<div><button id="prev">Previous</button> <button id="pp">Play</button> <button id="next">Next</button></div>
+<div id="links"></div>
+</footer>
+<audio id="a"></audio>
+<script>
+const $=id=>document.getElementById(id);
+let results=[],liked=[],queue=[],cur=null,view='res',req=0;
+try{liked=JSON.parse(localStorage.getItem('tide')||'[]')}catch(e){}
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
+function draw(){
+  const songs=view==='res'?results:view==='lik'?liked:local;
+  $('add').hidden=view!=='mine';
+  if(view==='mine')$('msg').textContent=local.length?'':'No songs yet. Add files to play them without internet.';
+  $('list').replaceChildren(...songs.map(s=>{
+    const r=el('div','','row'+(cur&&cur.trackId===s.trackId?' on':''));
+    const img=el('img');img.alt='';if(s.artworkUrl100)img.src=s.artworkUrl100;else img.hidden=true;
+    const t=el('button','','t');t.append(el('b',s.trackName),el('small',s.artistName));
+    t.onclick=()=>{queue=songs.slice();play(s)};
+    const has=liked.some(x=>x.trackId===s.trackId);
+    const h=el('button',has?'♥':'♡','heart');h.setAttribute('aria-label',has?'Unlike':'Like');
+    h.onclick=()=>{liked=has?liked.filter(x=>x.trackId!==s.trackId):[...liked,s];try{localStorage.setItem('tide',JSON.stringify(liked))}catch(e){}draw()};
+    if(s.blob){h.textContent='Remove';h.setAttribute('aria-label','Remove');h.onclick=()=>{local=local.filter(x=>x!==s);store('readwrite',o=>o.delete(s.trackId));draw()}}
+    r.append(img,t,h);return r;
+  }));
+  if(view==='lik')$('msg').textContent=liked.length?'':'Tap ♡ on a song to save it here.';
+}
+function play(s){
+  cur=s;$('yt').hidden=!s.yt;$('seek').hidden=!!s.yt;
+  if(s.yt){a.pause();if(!ready){$('msg').textContent='YouTube player isn’t ready. Check your internet connection and tap the song again.';return}player.loadVideoById(s.yt)}
+  else{if(ready)player.stopVideo();URL.revokeObjectURL(a.src);a.src=s.blob?URL.createObjectURL(s.blob):s.previewUrl;a.play().catch(()=>$('msg').textContent='Couldn’t play that song. Try another one.')}
+  $('now').textContent=s.trackName+' by '+s.artistName;
+  $('links').hidden=!!(s.blob||s.yt);
+  const link=(text,href)=>{const x=el('a',text);x.href=href;x.target='_blank';x.rel='noopener';return x};
+  $('links').replaceChildren(link('Full song on YouTube','https://www.youtube.com/results?search_query='+encodeURIComponent(s.artistName+' '+s.trackName)),link('Apple Music',s.trackViewUrl));
+  draw();
+}
+function step(d){if(!queue.length)return;const i=queue.findIndex(x=>x.trackId===cur.trackId);play(queue[(i+d+queue.length)%queue.length])}
+$('f').onsubmit=e=>{
+  e.preventDefault();view='res';tabs();$('msg').textContent='Searching…';
+  if(key){yt($('q').value,++req);return}
+  const name='cb'+(++req),n=req,s=document.createElement('script');
+  const done=()=>{s.remove();delete window[name]};
+  window[name]=d=>{done();if(n!==req)return;results=d.results.filter(x=>x.previewUrl);$('msg').textContent=results.length?'':'No songs found. Check the spelling or change the store.';draw()};
+  s.onerror=()=>{done();$('msg').textContent='Search failed. Check your internet connection and try again.'};
+  s.src='https://itunes.apple.com/search?media=music&entity=song&limit=40&country='+$('c').value+'&term='+encodeURIComponent($('q').value)+'&callback='+name;
+  document.body.append(s);
+};
+function tabs(){$('res').setAttribute('aria-pressed',view==='res');$('lik').setAttribute('aria-pressed',view==='lik');$('mine').setAttribute('aria-pressed',view==='mine');draw()}
+$('res').onclick=()=>{view='res';$('msg').textContent='';tabs()};
+$('lik').onclick=()=>{view='lik';tabs()};
+$('pp').onclick=()=>{if(!cur)return;if(cur.yt){if(ready)player.getPlayerState()===1?player.pauseVideo():player.playVideo()}else a.paused?a.play():a.pause()};
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
+a.onplay=()=>$('pp').textContent='Pause';
+a.onpause=()=>$('pp').textContent='Play';
+a.ontimeupdate=()=>$('seek').value=a.currentTime;
+a.onloadedmetadata=()=>$('seek').max=a.duration;
+a.onended=()=>step(1);
+$('seek').oninput=()=>a.currentTime=$('seek').value;
+let local=[],db=null;
+function store(mode,fn){if(db)fn(db.transaction('songs',mode).objectStore('songs'))}
+try{
+  const o=indexedDB.open('tideplay',1);
+  o.onupgradeneeded=()=>o.result.createObjectStore('songs',{keyPath:'trackId'});
+  o.onsuccess=()=>{db=o.result;store('readonly',st=>{const g=st.getAll();g.onsuccess=()=>{local=[...g.result,...local];draw()}})};
+}catch(e){}
+$('files').onchange=e=>{
+  for(const f of e.target.files){
+    const s={trackId:'f'+Date.now()+Math.random(),trackName:f.name.replace(/\.[^.]+$/,''),artistName:'On this device',blob:f};
+    local.push(s);store('readwrite',o=>o.put(s));
+  }
+  e.target.value='';draw();
+};
+$('mine').onclick=()=>{view='mine';$('msg').textContent='';tabs()};
+let key='',player,ready=false;
+try{key=localStorage.getItem('tidekey')||''}catch(e){}
+$('key').value=key;
+$('save').onclick=()=>{key=$('key').value.trim();try{localStorage.setItem('tidekey',key)}catch(e){}$('msg').textContent=key?'Key saved. Search for a song.':'Key removed. Searches now play previews.'};
+const plain=t=>new DOMParser().parseFromString(t,'text/html').documentElement.textContent;
+async function yt(term,n){
+  try{
+    const res=await fetch('https://www.googleapis.com/youtube/v3/search?'+new URLSearchParams({part:'snippet',type:'video',videoEmbeddable:'true',videoCategoryId:'10',maxResults:25,regionCode:$('c').value,q:term,key}));
+    const d=await res.json();if(n!==req)return;
+    if(!res.ok)throw new Error(d.error.message);
+    results=d.items.map(i=>({trackId:'y'+i.id.videoId,yt:i.id.videoId,trackName:plain(i.snippet.title),artistName:plain(i.snippet.channelTitle),artworkUrl100:i.snippet.thumbnails.default.url}));
+    $('msg').textContent=results.length?'':'No songs found. Try another spelling.';draw();
+  }catch(e){$('msg').textContent='YouTube search failed: '+plain(e.message)}
+}
+window.onYouTubeIframeAPIReady=()=>{player=new YT.Player('player',{width:'100%',height:220,playerVars:{playsinline:1},events:{
+  onReady:()=>ready=true,
+  onStateChange:e=>{if(!cur||!cur.yt)return;$('pp').textContent=e.data===1?'Pause':'Play';if(e.data===0)step(1)},
+  onError:()=>$('msg').textContent='That video can’t play here. Try another result.'}})};
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>
+</body>
+</html>
